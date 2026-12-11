@@ -1,0 +1,47 @@
+# XWR1843 / AR-DevPack / DCA1000. Relative output paths start at this file.
+[capture]
+repeat_pause_s = 15         # seconds from saving one run to starting the next with --repeat
+timer_delay_s = 180          # seconds from launch to capture with --timer
+output_dir = "captures"
+staging_dir = "/dev/shm/radar_logger"  # RAM during acquisition; empty to write directly to output_dir
+trigger = "hardware"        # software or hardware (external SYNC_IN)
+frames = 200
+flush_frames = 0           # extra sensor frames to discard after the requested ADC
+loops_per_frame = 255      # fixed original RF configuration
+frame_period_ms = 280
+drain_timeout_s = 5        # drain trailing UDP after RF frame end
+
+[radar]
+lvds_cp_cq = true          # append per-chirp CP/CQ and remove it when saving
+firmware_dir = "firmware"  # XWR1843 board RAM images, relative to the logger directory
+ftdi_serial = ""           # auto-detect one AR-DevPack, or set its serial prefix (e.g. FT3EKZAL)
+serial_port = "/dev/ttyACM0" # XDS110 Application UART; use the actual /dev/serial/by-id/ path
+rx_mask = 15               # bits 0..3 for RX0..RX3
+tx_mask = 3
+chirp_tx_masks = [1]       # e.g. [1, 2] for alternating TX0 and TX1
+start_ghz = 77.0
+slope_mhz_us = 3.138
+idle_us = 20.0             # fixed original RF configuration
+adc_start_us = 5.0
+ramp_end_us = 960.0
+tx_start_us = 0.0
+samples = 1900             # complex int16 I + int16 Q per RX per chirp
+sample_rate_ksps = 2000
+rx_gain_db = 30
+
+[dca]
+no_lvds_timeout_s = 255 # seconds to wait for LVDS after record start; this FPGA treats 0 as immediate
+host_ip = "192.168.33.30"
+board_ip = "192.168.33.180"
+control_port = 4096
+data_port = 4098
+packet_delay_us = 5       # DCA Ethernet pacing only; independent of the fixed radar profile
+receive_buffer_mib = 16
+
+[fc]
+enabled = true
+port = "/dev/ttyUSB0"       # FC USB-serial adapter; use the actual /dev/serial/by-id/ path
+baud = 115200
+# Software mode is receive-only. In hardware mode, acknowledge FC requests
+# only after both the DCA and radar report ready.
+ack_when_hardware_ready = true
