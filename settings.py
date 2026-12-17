@@ -54,7 +54,7 @@ def load(path):
     r.setdefault("firmware_dir", "firmware")
     r.setdefault("ftdi_serial", "")
     if not isinstance(r["firmware_dir"], str) or not r["firmware_dir"].strip():
-        raise ValueError("radar.firmware_dir must name the directory containing the two XWR1843 images")
+        raise ValueError("radar.firmware_dir must name the directory containing the shared radar firmware pair")
     if not isinstance(r["ftdi_serial"], str):
         raise ValueError("radar.ftdi_serial must be a string")
     integer(r, "rx_mask", 1, 15)

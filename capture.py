@@ -1,4 +1,4 @@
-"""Console acquisition for Linux, XWR1843 and DCA1000."""
+"""Console acquisition for Linux, xWR1642 or XWR1843, and DCA1000."""
 import argparse
 import atexit
 from contextlib import ExitStack, closing
@@ -158,6 +158,11 @@ class StatusLine:
         return "░" * pos + "█" * span + "░" * (width - span - pos)
 
 
+def describe_radar(info):
+    name = {"xwr1642": "xWR1642", "xwr1843": "XWR1843"}[info["family"]]
+    return f"{name} | 0x{info['silicon_id'].upper()}, 리비전 {info['revision']}, ES{info['silicon_es']}"
+
+
 def check_connections(cfg, resources, event, fc=None):
     """Check all four connections before configuring or starting a capture."""
     radar_cfg, fc_cfg, dca_cfg = cfg["radar"], cfg["fc"], cfg["dca"]
@@ -215,9 +220,9 @@ def check_connections(cfg, resources, event, fc=None):
                 with boot_uart(bus, radar_cfg["serial_port"]) as boot:
                     return identify(boot)
 
-            info = check("레이더 칩", "XWR1843 식별", read_identity)
+            info = check("레이더 칩", "실리콘 식별", read_identity)
             if info is not None:
-                print(f"     칩 ID 0x{info['silicon_id'].upper()}, 리비전 {info['revision']}", flush=True)
+                print(f"     {describe_radar(info)}", flush=True)
         else:
             status("레이더 칩", "SKIP", "AR-DevPack과 XDS110 UART 연결 필요")
 
@@ -227,10 +232,10 @@ def check_connections(cfg, resources, event, fc=None):
     return bus, board, version
 
 
-def configure_sensor(bus, serial_port, images, commands, event):
+def configure_sensor(bus, serial_port, images, cfg, event):
     for attempt in range(2):
         try:
-            load_firmware(bus, serial_port, images, event)
+            identity = load_firmware(bus, serial_port, images, event)
             bus.open_spi()
             radar = RadarLink(bus, event)
             radar.wait(0x5000, 5)
@@ -245,14 +250,15 @@ def configure_sensor(bus, serial_port, images, commands, event):
     radar.command(0x4000)
     radar.wait(0x5001, 8)
     radar.command(0x02E9)  # RF boot status
+    commands = list(configuration(cfg, identity["family"]))
     for block, words in commands:
         radar.command(block, words)
         if block == 0x00C0:
             result = radar.wait(0x1004, 20)
             if len(result) != 20 or not (int.from_bytes(result[:2], "big") & 2):
                 raise RuntimeError(f"RF calibration failed: {result.hex()}")
-    event("radar_configured")
-    return radar
+    event("radar_configured", family=identity["family"])
+    return radar, commands
 
 
 def await_fc_trigger(radar, fc, event, status):
@@ -372,7 +378,7 @@ def collect(board, adc, radar, fc, cfg, report, event, status):
 
 
 def prepare_radar(cfg):
-    return firmware_sections(HERE / cfg["radar"].get("firmware_dir", "firmware")), list(configuration(cfg))
+    return firmware_sections(HERE / cfg["radar"].get("firmware_dir", "firmware"))
 
 
 def trailer_layout(cfg, adc_bytes):
@@ -474,7 +480,8 @@ def _capture_run(config_path, cfg, output_dir, devices, relay, bus, board, radar
                                                elapsed_us=(time.monotonic_ns() - start_ns) // 1000,
                                                event=name, **info)) + "\n")
                 if name == "radar_identified":
-                    print(f"[OK] 레이더 칩 | 0x{info['silicon_id'].upper()}, 리비전 {info['revision']}", flush=True)
+                    report["radar_family"] = info["family"]
+                    print(f"[OK] 레이더 칩 | {describe_radar(info)}", flush=True)
             def session_event(name, **info):
                 relay["fn"](name, **info)
             relay["fn"] = event
@@ -492,7 +499,8 @@ def _capture_run(config_path, cfg, output_dir, devices, relay, bus, board, radar
                     local.enter_context(fc)
                     if radar is None:
                         try:
-                            radar = configure_sensor(bus, cfg["radar"]["serial_port"], images, commands, session_event)
+                            radar, commands = configure_sensor(
+                                bus, cfg["radar"]["serial_port"], images, cfg, session_event)
                         except (OSError, RuntimeError, ValueError) as exc:
                             print(f"[FAIL] 레이더 초기화 | {exc}", flush=True)
                             raise
@@ -592,18 +600,18 @@ def _capture_run(config_path, cfg, output_dir, devices, relay, bus, board, radar
     if aborted:
         if staging:
             _discard_staging(run)
-        return 130, bus, board, radar
+        return 130, bus, board, radar, commands
     if staging:
         print(f"Acquisition ended. Saving run to {output_dir.resolve()}...", flush=True)
         try:
             destination = persist_run(run, output_dir)
         except KeyboardInterrupt:
             _discard_staging(run)
-            return 130, bus, board, radar
+            return 130, bus, board, radar, commands
         except OSError as exc:
             _release_staging(run, delete=False)
             print(f"FAILED to save to {output_dir}: {exc or type(exc).__name__}. Run retained at {run}", file=sys.stderr)
-            return 1, bus, board, radar
+            return 1, bus, board, radar, commands
         print(f"Saved: {destination}", flush=True)
         if err := _release_staging(run, delete=True):
             print(f"Could not remove staging data at {run}: {err}", file=sys.stderr)
@@ -611,16 +619,17 @@ def _capture_run(config_path, cfg, output_dir, devices, relay, bus, board, radar
         got = adc.unique_bytes if adc is not None else 0
         total = adc.expected if adc is not None else expected
         print(f"PARTIAL: {got:,} of {total:,} bytes saved.", flush=True)
-        return 0, bus, board, radar
+        return 0, bus, board, radar, commands
     if report["status"] != "complete":
         print("FAILED:", report["error"], file=sys.stderr)
-        return 1, bus, board, radar
+        return 1, bus, board, radar, commands
     print(f"COMPLETE: {expected:,} bytes; SHA-256 {report['sha256']}")
-    return 0, bus, board, radar
+    return 0, bus, board, radar, commands
 
 
 def acquire(config_path, cfg, output_dir, *, start_at=None, repeat=False):
-    images, commands = prepare_radar(cfg)
+    images = prepare_radar(cfg)
+    commands = None
     c = cfg["capture"]
     staging = c["staging_dir"]
     work_dir = Path(staging) if staging else output_dir
@@ -633,7 +642,7 @@ def acquire(config_path, cfg, output_dir, *, start_at=None, repeat=False):
     bus = board = radar = None
     with ExitStack() as devices:
         while True:
-            code, bus, board, radar = _capture_run(
+            code, bus, board, radar, commands = _capture_run(
                 config_path, cfg, output_dir, devices, relay, bus, board, radar, images, commands,
                 start_at=start_at, repeat=repeat)
             if code != 0 or not continuous:
@@ -674,9 +683,12 @@ def main():
     target = frame_bytes(cfg) * cfg["capture"]["frames"]
     if opt.check:
         prepare_radar(cfg)
+        for family in ("xwr1642", "xwr1843"):
+            list(configuration(cfg, family))
         print(f"{cfg['capture']['trigger']}: {frame_bytes(cfg):,} bytes/frame, {target:,} bytes total, "
               f"{cfg['capture']['frames']} saved + {cfg['capture']['flush_frames']} flush frame(s)")
-        print("XWR1843 firmware hashes verified. Sensor control: XDS110 UART + AR-DevPack SPI.")
+        print("Shared firmware hashes verified for xWR1642 and XWR1843. "
+              "Sensor control: XDS110 UART + AR-DevPack SPI.")
         if layout := trailer_layout(cfg, frame_bytes(cfg)):
             print(f"ADC/CP/CQ LVDS framing: {layout.wire_bytes_per_frame:,} wire bytes/frame, "
                   f"{layout.required_bytes(cfg['capture']['frames']):,} bytes required through the final CP tag")

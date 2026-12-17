@@ -1,4 +1,7 @@
-"""Load the two XWR1843 evaluation images into volatile RAM through the XDS110 UART."""
+"""Load the shared evaluation images into volatile RAM through the XDS110 UART.
+
+xWR1642 and XWR1843 use the same image bytes. The silicon ID selects the family.
+"""
 from contextlib import closing, contextmanager
 import hashlib
 import re
@@ -21,7 +24,7 @@ def firmware_sections(directory):
         path = directory / f"xwr18xx_{kind}.bin"
         blob = path.read_bytes()
         if hashlib.sha256(blob).hexdigest() != digest:
-            raise ValueError(f"Unexpected XWR1843 firmware SHA-256 in {path}; see README.md")
+            raise ValueError(f"Unexpected firmware SHA-256 in {path}; see README.md")
         magic, _, _, count, version, _ = struct.unpack_from("<6I", blob)
         if magic != 0x43525052 or version != 1:
             raise ValueError(f"Invalid RPRC header in {path}")
@@ -69,7 +72,7 @@ class BootUart:
             match = re.search(rb"([0-9a-fA-F]{8})\r", response)
             if match:
                 return int(match[1], 16)
-        raise TimeoutError(f"No XWR1843 development UART reply for {address:08x} (received {response!r})")
+        raise TimeoutError(f"No radar development UART reply for {address:08x} (received {response!r})")
 
     def write_word(self, address, value):
         self.port.write(f"wr {address:08x} {value:08x}\r".encode("ascii"))
@@ -80,7 +83,7 @@ class BootUart:
             if self.read_word(address) & mask == mask:
                 return
             time.sleep(0.02)
-        raise TimeoutError(f"XWR1843 RAM preparation timed out ({address:08x})")
+        raise TimeoutError(f"Radar RAM preparation timed out ({address:08x})")
 
     def image(self, sections):
         for address, data in sections:
@@ -95,7 +98,7 @@ class BootUart:
             for offset in (0, len(data)-4):
                 expected = struct.unpack_from("<I", data, offset)[0]
                 if self.read_word(address + offset) != expected:
-                    raise OSError(f"XWR1843 RAM readback failed at {address + offset:08x}")
+                    raise OSError(f"Radar RAM readback failed at {address + offset:08x}")
 
 
 @contextmanager
@@ -107,21 +110,35 @@ def boot_uart(devpack, serial_port):
         yield boot
 
 
+def classify(revision, device, es):
+    """Return the identity of a known xWR1642 ES2 or XWR1843 revision 3."""
+    part = (device & 0x03FC0000) >> 18
+    if (revision, device) == (3, 0x0340048C):
+        family = "xwr1843"
+    elif (part, es) == (0x60, 2):
+        family = "xwr1642"
+    else:
+        raise ValueError(
+            f"Unexpected radar silicon ID 0x{device:08X}, revision {revision}, ES{es}. "
+            "Expected XWR1843 ID 0x0340048C revision 3, or xWR1642 part 0x60 ES2"
+        )
+    return {"silicon_id": f"{device:08x}", "revision": revision, "silicon_es": es, "family": family}
+
+
 def identify(boot):
     revision = boot.read_word(0xFFFFE268)
     device = boot.read_word(0xFFFFE214)
-    if (revision, device) != (3, 0x0340048C):
-        raise ValueError(f"Unexpected radar silicon ID 0x{device:08X}, revision {revision}. "
-                         "Expected XWR1843 ID 0x0340048C, revision 3")
-    return {"silicon_id": f"{device:08x}", "revision": revision}
+    es = boot.read_word(0xFFFFE218) & 0xF
+    return classify(revision, device, es)
 
 
 def load_firmware(devpack, serial_port, images, event):
     with boot_uart(devpack, serial_port) as boot:
-        event("radar_identified", **identify(boot))
+        identity = identify(boot)
+        event("radar_identified", **identity)
 
-        # The XWR1843 SOP2 UART monitor exposes the same BSS RAM initialization
-        # sequence seen on the board. Complete initialization before copying sections.
+        # Both chips expose this SOP2 UART monitor and BSS RAM initialization
+        # sequence. Complete initialization before copying sections.
         for value in (0xADAD00AD, 0xAD0000AD, 0xAD000000):
             boot.write_word(0xFFFFE108, value)
         boot.write_word(0xFFFFE1D8, 0xAD000100)
@@ -146,3 +163,4 @@ def load_firmware(devpack, serial_port, images, event):
         boot.image(images["masterss"])
         boot.write_word(0xFFFFE26C, 0)
         event("masterss_loaded", sha256=IMAGES["masterss"])
+        return identity

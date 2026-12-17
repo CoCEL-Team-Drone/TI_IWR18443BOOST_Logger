@@ -1,4 +1,4 @@
-"""XWR1843 Radar Interface Control messages over 16-bit SPI, in wire order."""
+"""Radar Interface Control messages over 16-bit SPI, in wire order."""
 import binascii
 import struct
 import time
@@ -139,7 +139,9 @@ def signed16(value):
     return value & 0xFFFF
 
 
-def configuration(cfg):
+def configuration(cfg, family):
+    if family not in ("xwr1642", "xwr1843"):
+        raise ValueError(f"Unknown radar family {family}")
     r, c = cfg["radar"], cfg["capture"]
     masks, samples = r["chirp_tx_masks"], r["samples"]
     if samples * 2 > 0xFFFF:
@@ -157,7 +159,8 @@ def configuration(cfg):
     yield 0x0080, (r["rx_mask"], r["tx_mask"], 0, 0)            # RF channel enables
     yield 0x0082, (2, 1, 0, 0)                                  # complex, 16-bit ADC
     yield 0x4041, (r["rx_mask"], 2, 1, 0x100, 0, 0)             # MSS data format
-    yield 0x0083, (0, 0)                                        # low-power ADC mode
+    # xWR1642 ES2 requires low-power ADC mode. XWR1843 keeps it disabled.
+    yield 0x0083, (0, 1 if family == "xwr1642" else 0)
     yield 0x00C0, ()                                            # RF init and calibration
     yield 0x4042, ADC_CP_CQ_CONFIG if r.get("lvds_cp_cq", False) else (0x101, 0x200, 0x8484, 0x48)
     yield 0x4044, (0x101, 0)                                    # LVDS clock

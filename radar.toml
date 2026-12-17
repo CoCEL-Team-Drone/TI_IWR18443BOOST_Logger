@@ -1,4 +1,4 @@
-# XWR1843 / AR-DevPack / DCA1000. Relative output paths start at this file.
+# xWR1642 or XWR1843 / AR-DevPack / DCA1000. Relative output paths start at this file.
 [capture]
 repeat_pause_s = 15         # seconds from saving one run to starting the next with --repeat
 timer_delay_s = 180          # seconds from launch to capture with --timer
@@ -13,7 +13,7 @@ drain_timeout_s = 5        # drain trailing UDP after RF frame end
 
 [radar]
 lvds_cp_cq = true          # append per-chirp CP/CQ and remove it when saving
-firmware_dir = "firmware"  # XWR1843 board RAM images, relative to the logger directory
+firmware_dir = "firmware"  # shared xWR1642/XWR1843 RAM images, relative to the logger directory
 ftdi_serial = ""           # auto-detect one AR-DevPack, or set its serial prefix (e.g. FT3EKZAL)
 serial_port = "/dev/ttyACM0" # XDS110 Application UART; use the actual /dev/serial/by-id/ path
 rx_mask = 15               # bits 0..3 for RX0..RX3
